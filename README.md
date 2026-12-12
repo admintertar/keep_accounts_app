@@ -1,0 +1,49 @@
+# 小账本
+
+Flutter + Kotlin Android 应用。通过 Android `NotificationListenerService` 读取用户授权的微信、支付宝及部分购物/外卖应用通知，在设备本地解析支付候选，并在账本首页呈现待确认记录。手工流水和已确认的自动流水保存在本机。
+
+## 开发运行
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+flutter run
+```
+
+## 构建 APK
+
+构建通用调试包：
+
+```bash
+flutter build apk --debug
+```
+
+构建可分发的 Release 包：
+
+```bash
+flutter build apk --release --split-per-abi
+```
+
+APK 输出在 `build/app/outputs/flutter-apk/`。`app-arm64-v8a-release.apk` 适用于大多数近年安卓手机，`app-armeabi-v7a-release.apk` 适用于较老的 32 位 ARM 设备。
+
+本次 arm64 Release APK 为 [app-arm64-v8a-release.apk](</Volumes/DATA/work-space2/com.waitylyou/keep_accounts_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk>)，SHA-256：`4b9069da1581efa5c738c9c4f2577bf46ea0a08176207cee521ab07b40b72806`。最新调试 APK 为 [app-debug.apk](</Volumes/DATA/work-space2/com.waitylyou/keep_accounts_app/build/app/outputs/flutter-apk/app-debug.apk>)，SHA-256：`9874369904dece6dd41d95d6c2580c23fe0d85d55553ffaaa9715f6ca7044e0a`。
+
+## 开启支付通知识别
+
+1. 安装 APK 并打开应用。
+2. 进入“设置”，开启“支付通知读取”。
+3. 在 Android 系统页面授予“小账本支付通知读取”权限。
+4. 返回应用，默认会将金额、方向和来源都明确的支付成功通知直接加入账本。若希望逐笔审核，可在设置中关闭“自动入账”，后续通知会进入待确认卡片。
+
+首版会监听微信、支付宝以及部分购物/外卖应用的支付通知，候选和自动流水在本机解析并保存。金额或收支方向不明确、或通知表示失败/取消/处理中时会被跳过。自动入账开关默认开启，只影响之后收到的通知，已有待确认记录不会自动迁移。关闭自动入账后，用户可以逐笔确认或忽略；手动记账不依赖通知访问权限。通知正文可能含商户、金额等敏感信息，只保存在本机账本中，不会上传。
+
+确认自动候选时，原生层会在一次本地提交中同时更新候选状态和账目，降低应用中断造成的漏记风险。账本数据保存在 Android 本地 SharedPreferences，适合首版验证；持续长期使用可迁移到 Room 数据库。
+
+设置中的“分类管理”可添加和删除自定义分类，内置分类保留不可删除。手动记账会使用当前分类列表。“商户映射”支持设置关键词和分类，自动入账时优先匹配商户名称、支付通知标题或正文，多个关键词命中时采用较长匹配。分类和映射均保存在设备本地。
+
+## Android 模拟器
+
+外置盘模拟器配置、启动命令和已知限制见 [docs/android-emulator.md](docs/android-emulator.md)。调研文档见 [docs/research-payment-capture.md](docs/research-payment-capture.md)，界面设计见 [docs/ui-design.md](docs/ui-design.md)。
+
+API 35 外置盘模拟器用于安装启动验证，通知监听组件已确认授权并连接。临时包名测试已验证 ¥12.34 通知捕获、待确认展示、确认后持久化，以及 Flutter 未运行时自动入账。关闭自动入账后，新的通知会保存为待确认候选且不会创建流水。最新调试构建已通过通知链路复验，Release 构建也已完成。真实微信、支付宝和第三方应用通知模板仍需在安卓真机验证。
