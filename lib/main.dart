@@ -23,6 +23,59 @@ const _notificationChannel = MethodChannel(
 );
 const _defaultCategories = ['餐饮', '交通', '购物', '娱乐', '医疗', '教育', '住房', '其他'];
 
+class NotificationDiagnostics {
+  const NotificationDiagnostics({
+    this.notificationAccessGranted = false,
+    this.listenerCurrentlyConnected,
+    this.listenerReportedDisconnect = false,
+    this.status = 'unknown',
+    this.connectedAt = 0,
+    this.disconnectedAt = 0,
+    this.lastCandidateAt = 0,
+    this.backgroundRestricted,
+    this.ignoringBatteryOptimizations,
+    this.manufacturer = '',
+  });
+
+  final bool notificationAccessGranted;
+  final bool? listenerCurrentlyConnected;
+  final bool listenerReportedDisconnect;
+  final String status;
+  final int connectedAt;
+  final int disconnectedAt;
+  final int lastCandidateAt;
+  final bool? backgroundRestricted;
+  final bool? ignoringBatteryOptimizations;
+  final String manufacturer;
+
+  factory NotificationDiagnostics.fromMap(Map<dynamic, dynamic> values) {
+    return NotificationDiagnostics(
+      notificationAccessGranted: values['notificationAccessGranted'] == true,
+      listenerCurrentlyConnected: values['listenerCurrentlyConnected'] as bool?,
+      listenerReportedDisconnect: values['listenerReportedDisconnect'] == true,
+      status: values['status'] as String? ?? 'unknown',
+      connectedAt: values['connectedAt'] as int? ?? 0,
+      disconnectedAt: values['disconnectedAt'] as int? ?? 0,
+      lastCandidateAt: values['lastCandidateAt'] as int? ?? 0,
+      backgroundRestricted: values['backgroundRestricted'] as bool?,
+      ignoringBatteryOptimizations:
+          values['ignoringBatteryOptimizations'] as bool?,
+      manufacturer: values['manufacturer'] as String? ?? '',
+    );
+  }
+
+  String get connectionStatus {
+    if (!notificationAccessGranted) return '未授权';
+    if (listenerCurrentlyConnected == true) return '系统已连接';
+    if (listenerReportedDisconnect) return '连接中断';
+    return switch (status) {
+      'connected' => '最近已连接',
+      'disconnected' => '连接中断',
+      _ => '等待系统连接',
+    };
+  }
+}
+
 Future<List<String>> _readCategories() async {
   try {
     final categories = await _notificationChannel.invokeListMethod<String>(
@@ -207,6 +260,9 @@ class LedgerShell extends StatefulWidget {
 class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _notificationEnabled = false;
+  NotificationDiagnostics _listenerDiagnostics =
+      const NotificationDiagnostics();
+  bool _restoringNotificationListener = false;
   bool _autoRecordEnabled = true;
   int _autoRecordPreferenceRevision = 0;
   bool _syncingCandidates = false;
@@ -221,11 +277,13 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     _entries.addAll(widget.initialEntries);
     WidgetsBinding.instance.addObserver(this);
     _refreshNotificationAccess();
+    _refreshListenerDiagnostics();
     _refreshAutoRecordPreference();
     _restoreCategorizationSettings();
     _candidateSyncTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _syncPaymentCandidates();
+        _refreshListenerDiagnostics();
       }
     });
   }
@@ -255,6 +313,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshNotificationAccess();
+      _refreshListenerDiagnostics();
       _refreshAutoRecordPreference();
       _syncPaymentCandidates();
     }
@@ -593,6 +652,59 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       // Flutter tests and non-Android targets do not have the native bridge.
     } on PlatformException {
       // Keep the UI usable if the system settings API is unavailable.
+    }
+  }
+
+  Future<void> _refreshListenerDiagnostics() async {
+    try {
+      final values = await _notificationChannel
+          .invokeMapMethod<dynamic, dynamic>('listenerDiagnostics');
+      if (!mounted || values == null) return;
+      final diagnostics = NotificationDiagnostics.fromMap(values);
+      setState(() {
+        _listenerDiagnostics = diagnostics;
+        _notificationEnabled = diagnostics.notificationAccessGranted;
+      });
+    } on MissingPluginException {
+      // Flutter tests and non-Android targets do not have the native bridge.
+    } on PlatformException {
+      // Keep previously loaded diagnostics visible if the native read fails.
+    }
+  }
+
+  Future<void> _restoreNotificationListener() async {
+    if (_restoringNotificationListener) return;
+    setState(() => _restoringNotificationListener = true);
+    await _refreshListenerDiagnostics();
+    if (!mounted) return;
+
+    if (_listenerDiagnostics.listenerCurrentlyConnected == true) {
+      _showSnack('通知读取服务已连接');
+    } else if (!_listenerDiagnostics.notificationAccessGranted) {
+      _showSnack('请先重新授予通知访问权限');
+      await _openNotificationSettings();
+    } else {
+      _showSnack('请在详情页关闭再开启通知访问，返回后重新检查');
+      await _openNotificationSettings();
+    }
+    if (mounted) setState(() => _restoringNotificationListener = false);
+  }
+
+  Future<void> _openAppSettings() async {
+    await _openNativeSettings('openAppSettings', '暂时无法打开应用信息');
+  }
+
+  Future<void> _openBatterySettings() async {
+    await _openNativeSettings('openBatterySettings', '暂时无法打开电池设置');
+  }
+
+  Future<void> _openNativeSettings(String method, String errorMessage) async {
+    try {
+      await _notificationChannel.invokeMethod<void>(method);
+    } on MissingPluginException {
+      _showSnack('请在 Android 手机的系统设置中查看');
+    } on PlatformException {
+      _showSnack(errorMessage);
     }
   }
 
@@ -1506,6 +1618,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
         children: [
           _pageHeader(title: '设置', subtitle: '让小账本更懂你的习惯'),
           const SizedBox(height: 10),
+          _notificationReliabilityCard(),
           _settingsSection('自动识别', [
             _settingTile(
               icon: Icons.notifications_active_outlined,
@@ -1590,10 +1703,40 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
               ),
             ),
           ]),
+          const SizedBox(height: 4),
+          ExpansionTile(
+            leading: const Icon(Icons.battery_saver_outlined, color: _inkMuted),
+            title: const Text('后台运行设置'),
+            subtitle: const Text('查看通知监听中断后的恢复步骤'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              Text(
+                _backgroundSettingsGuidance(_listenerDiagnostics.manufacturer),
+                style: const TextStyle(color: _inkMuted, height: 1.5),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _openAppSettings,
+                    icon: const Icon(Icons.settings_outlined),
+                    label: const Text('应用信息'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _openBatterySettings,
+                    icon: const Icon(Icons.battery_saver_outlined),
+                    label: const Text('电池优化'),
+                  ),
+                ],
+              ),
+            ],
+          ),
           const SizedBox(height: 10),
           Center(
             child: Text(
-              '小账本 v1.0.0',
+              '小账本 v1.0.1',
               style: TextStyle(
                 color: _inkMuted.withValues(alpha: 0.7),
                 fontSize: 12,
@@ -1603,6 +1746,136 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
         ],
       ),
     );
+  }
+
+  Widget _notificationReliabilityCard() {
+    final diagnostics = _listenerDiagnostics;
+    final connected = diagnostics.listenerCurrentlyConnected == true;
+    final hasGap = diagnostics.listenerReportedDisconnect;
+    final color = connected
+        ? _brand
+        : hasGap
+        ? _pending
+        : _inkMuted;
+    final detail = !diagnostics.notificationAccessGranted
+        ? '需要在系统设置授予通知访问权限'
+        : hasGap
+        ? '系统报告监听连接中断'
+        : connected
+        ? diagnostics.backgroundRestricted == true
+              ? '系统报告后台受限，休眠或清理后台后留意通知接收'
+              : 'Android 系统已连接监听服务'
+        : '打开应用时会检查系统通知访问与服务状态';
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      color: _surfaceElevated,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: _divider),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.notifications_active_outlined, color: color),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    '通知服务 · ${diagnostics.connectionStatus}',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '刷新状态',
+                  onPressed: _refreshListenerDiagnostics,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            Text(detail, style: const TextStyle(color: _inkMuted, height: 1.4)),
+            if (diagnostics.connectedAt > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '最近连接 ${_formatDiagnosticsTime(diagnostics.connectedAt)}',
+                  style: const TextStyle(color: _inkMuted, fontSize: 12),
+                ),
+              ),
+            if (diagnostics.lastCandidateAt > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  '最近候选通知 ${_formatDiagnosticsTime(diagnostics.lastCandidateAt)}',
+                  style: const TextStyle(color: _inkMuted, fontSize: 12),
+                ),
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _restoringNotificationListener
+                        ? null
+                        : _restoreNotificationListener,
+                    icon: _restoringNotificationListener
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.restart_alt_rounded),
+                    label: const Text('检查并恢复'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: _openNotificationSettings,
+                  child: const Text('权限设置'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _formatDiagnosticsTime(int timestamp) {
+    final time = DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal();
+    final now = DateTime.now();
+    final date =
+        time.year == now.year && time.month == now.month && time.day == now.day
+        ? '今天'
+        : '${time.month}月${time.day}日';
+    return '$date ${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _backgroundSettingsGuidance(String manufacturer) {
+    final brand = manufacturer.toLowerCase();
+    if (brand.contains('xiaomi') || brand.contains('redmi')) {
+      return '小米 / Redmi：在系统设置中搜索「自启动」并允许小账本后台自启动。再搜索「应用智能省电」或「省电策略」，按需将小账本设为无限制。';
+    }
+    if (brand.contains('huawei')) {
+      return '华为：搜索「应用启动管理」，为小账本关闭自动管理，并允许自启动、关联启动和后台活动。';
+    }
+    if (brand.contains('honor')) {
+      return '荣耀：搜索「应用启动管理」，为小账本允许后台活动、自启动和关联启动。';
+    }
+    if (brand.contains('oppo') ||
+        brand.contains('oneplus') ||
+        brand.contains('realme')) {
+      return 'OPPO / 一加 / realme：搜索「自启动」和「后台活动」，允许小账本后台运行；在电池应用管理中检查后台耗电限制。';
+    }
+    if (brand.contains('vivo') || brand.contains('iqoo')) {
+      return 'vivo / iQOO：在应用权限中允许自启动，并在电池后台耗电管理中允许小账本后台活动。';
+    }
+    if (brand.contains('samsung')) {
+      return '三星：打开「电池 → 后台使用限制」，将小账本移出休眠和深度休眠应用。';
+    }
+    return '在系统设置中搜索「自启动」「后台运行」「电池优化」，允许小账本在后台接收系统通知。菜单名称会因品牌和系统版本而不同。';
   }
 
   Widget _settingsSection(String title, List<Widget> children) => Column(

@@ -19,6 +19,24 @@ import java.util.Locale
  */
 class PaymentNotificationListener : NotificationListenerService() {
 
+    companion object {
+        @Volatile
+        var isConnected: Boolean = false
+            private set
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        isConnected = true
+        PaymentNotificationStore.recordListenerConnection(this, connected = true)
+    }
+
+    override fun onListenerDisconnected() {
+        isConnected = false
+        PaymentNotificationStore.recordListenerConnection(this, connected = false)
+        super.onListenerDisconnected()
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val candidate = PaymentNotificationParser.parse(
             packageName = sbn.packageName,
@@ -29,6 +47,7 @@ class PaymentNotificationListener : NotificationListenerService() {
 
         // Persist locally so automatic recording works even when Flutter is not
         // running. No notification text is written to Android logs.
+        PaymentNotificationStore.recordCandidateReceived(this, sbn.postTime)
         PaymentNotificationStore.save(this, candidate)
     }
 

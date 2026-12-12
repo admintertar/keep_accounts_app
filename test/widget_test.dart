@@ -110,6 +110,8 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -420));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('分类管理'));
     await tester.pumpAndSettle();
 
@@ -142,6 +144,8 @@ void main() {
     expect(categories, isNot(contains('宠物')));
 
     await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, 800));
     await tester.pumpAndSettle();
     expect(find.text('让小账本更懂你的习惯'), findsOneWidget);
 

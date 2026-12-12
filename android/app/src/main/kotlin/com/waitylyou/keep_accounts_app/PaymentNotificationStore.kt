@@ -11,6 +11,10 @@ object PaymentNotificationStore {
     private const val LEGACY_LATEST = "latest"
     private const val MAX_CANDIDATES = 100
     private const val AUTO_RECORD = "auto_record"
+    private const val LISTENER_STATUS = "listener_status"
+    private const val LISTENER_CONNECTED_AT = "listener_connected_at"
+    private const val LISTENER_DISCONNECTED_AT = "listener_disconnected_at"
+    private const val LAST_CANDIDATE_POST_TIME = "last_candidate_post_time"
     private const val CATEGORIES = "categories"
     private const val MERCHANT_MAPPINGS = "merchant_mappings"
     private val defaultCategories = listOf("餐饮", "交通", "购物", "娱乐", "医疗", "教育", "住房", "其他")
@@ -26,6 +30,35 @@ object PaymentNotificationStore {
             .edit()
             .putBoolean(AUTO_RECORD, enabled)
             .commit()
+    }
+
+    /** Persist service callbacks for diagnostics without treating an old timestamp as live state. */
+    fun recordListenerConnection(context: Context, connected: Boolean) = synchronized(lock) {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val editor = preferences.edit()
+            .putString(LISTENER_STATUS, if (connected) "connected" else "disconnected")
+        if (connected) editor.putLong(LISTENER_CONNECTED_AT, now)
+        else editor.putLong(LISTENER_DISCONNECTED_AT, now)
+        editor.apply()
+    }
+
+    /** Record the last accepted-source callback for the listener diagnostics screen. */
+    fun recordCandidateReceived(context: Context, postedAt: Long) = synchronized(lock) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(LAST_CANDIDATE_POST_TIME, postedAt)
+            .apply()
+    }
+
+    fun listenerDiagnostics(context: Context): Map<String, Any?> = synchronized(lock) {
+        val values = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        mapOf(
+            "status" to values.getString(LISTENER_STATUS, "unknown").orEmpty(),
+            "connectedAt" to values.getLong(LISTENER_CONNECTED_AT, 0L),
+            "disconnectedAt" to values.getLong(LISTENER_DISCONNECTED_AT, 0L),
+            "lastCandidateAt" to values.getLong(LAST_CANDIDATE_POST_TIME, 0L),
+        )
     }
 
     fun categories(context: Context): List<String> = synchronized(lock) {

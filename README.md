@@ -47,3 +47,9 @@ APK 输出在 `build/app/outputs/flutter-apk/`。`app-arm64-v8a-release.apk` 适
 外置盘模拟器配置、启动命令和已知限制见 [docs/android-emulator.md](docs/android-emulator.md)。调研文档见 [docs/research-payment-capture.md](docs/research-payment-capture.md)，界面设计见 [docs/ui-design.md](docs/ui-design.md)。
 
 API 35 外置盘模拟器用于安装启动验证，通知监听组件已确认授权并连接。临时包名测试已验证 ¥12.34 通知捕获、待确认展示、确认后持久化，以及 Flutter 未运行时自动入账。关闭自动入账后，新的通知会保存为待确认候选且不会创建流水。最新调试构建已通过通知链路复验，Release 构建也已完成。真实微信、支付宝和第三方应用通知模板仍需在安卓真机验证。
+
+## 后台通知接收
+
+支付通知通过 Android 系统绑定的 `NotificationListenerService` 接收，不依赖 Flutter 页面持续运行。设置页显示系统授权、监听连接回调、最近一次连接和最近候选通知，并提供通知权限、应用信息、电池设置入口。各品牌的后台自启动和省电排查路径见 [docs/android-background.md](docs/android-background.md)。
+
+Android 会负责在普通进程回收后恢复已授权的通知监听服务。强制停止应用会暂停应用组件，需用户再次启动应用。系统没有把断线期间的历史通知批量补发给监听器，自动补录可能重复入账，因此当前不会静默导入旧通知。厂商 ROM 的自启动、后台冻结策略仍须在目标真机验证，界面提供诊断与恢复指引，不承诺绕过系统限制。

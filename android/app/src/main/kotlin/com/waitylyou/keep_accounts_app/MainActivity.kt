@@ -1,9 +1,11 @@
 package com.waitylyou.keep_accounts_app
 
 import android.app.NotificationManager
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -13,7 +15,10 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val CHANNEL = "com.waitylyou.keep_accounts_app/notifications"
         const val IS_ACCESS_GRANTED = "isNotificationAccessGranted"
+        const val LISTENER_DIAGNOSTICS = "listenerDiagnostics"
         const val OPEN_ACCESS_SETTINGS = "openNotificationAccessSettings"
+        const val OPEN_APP_SETTINGS = "openAppSettings"
+        const val OPEN_BATTERY_SETTINGS = "openBatterySettings"
         const val LIST_PAYMENT_CANDIDATES = "listPaymentCandidates"
         const val UPDATE_PAYMENT_STATUS = "updatePaymentStatus"
         const val LIST_LEDGER_ENTRIES = "listLedgerEntries"
@@ -34,6 +39,9 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     IS_ACCESS_GRANTED -> result.success(isNotificationAccessGranted())
+                    LISTENER_DIAGNOSTICS -> result.success(
+                        listenerDiagnostics(),
+                    )
                     IS_AUTO_RECORD_ENABLED -> result.success(
                         PaymentNotificationStore.isAutoRecordEnabled(this),
                     )
@@ -85,6 +93,14 @@ class MainActivity : FlutterActivity() {
                         openNotificationAccessSettings()
                         result.success(null)
                     }
+                    OPEN_APP_SETTINGS -> {
+                        openAppSettings()
+                        result.success(null)
+                    }
+                    OPEN_BATTERY_SETTINGS -> {
+                        openBatterySettings()
+                        result.success(null)
+                    }
                     LIST_PAYMENT_CANDIDATES -> result.success(PaymentNotificationStore.all(this))
                     LIST_LEDGER_ENTRIES -> result.success(PaymentNotificationStore.ledgerEntries(this))
                     SAVE_LEDGER_ENTRIES -> {
@@ -132,15 +148,76 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun isNotificationAccessGranted(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return false
-        val manager = getSystemService(NotificationManager::class.java) ?: return false
         val component = ComponentName(this, PaymentNotificationListener::class.java)
-        return manager.isNotificationListenerAccessGranted(component)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val manager = getSystemService(NotificationManager::class.java) ?: return false
+            return manager.isNotificationListenerAccessGranted(component)
+        }
+
+        val enabledListeners = Settings.Secure.getString(
+            contentResolver,
+            "enabled_notification_listeners",
+        ).orEmpty()
+        return enabledListeners.split(':').any { value ->
+            ComponentName.unflattenFromString(value) == component
+        }
+    }
+
+    private fun listenerDiagnostics(): Map<String, Any?> {
+        val diagnostics = PaymentNotificationStore.listenerDiagnostics(this).toMutableMap()
+        val lastReportedStatus = diagnostics["status"] as? String
+        diagnostics["status"] = when {
+            PaymentNotificationListener.isConnected -> "connected"
+            lastReportedStatus == "disconnected" -> "disconnected"
+            else -> "unknown"
+        }
+        diagnostics["listenerCurrentlyConnected"] = PaymentNotificationListener.isConnected
+        diagnostics["listenerReportedDisconnect"] = lastReportedStatus == "disconnected"
+        diagnostics["notificationAccessGranted"] = isNotificationAccessGranted()
+        diagnostics["manufacturer"] = Build.MANUFACTURER.orEmpty()
+        diagnostics["backgroundRestricted"] = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getSystemService(ActivityManager::class.java)?.isBackgroundRestricted()
+        } else {
+            null
+        }
+        diagnostics["ignoringBatteryOptimizations"] =
+            getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(packageName)
+        return diagnostics
     }
 
     private fun openNotificationAccessSettings() {
-        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-        runCatching { startActivity(intent) }
-            .onFailure { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        val component = ComponentName(this, PaymentNotificationListener::class.java)
+        val listIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val detailIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(
+                    Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    component.flattenToString(),
+                )
+            openSystemSettings(detailIntent, listIntent)
+        } else {
+            openSystemSettings(listIntent, Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .setData(android.net.Uri.fromParts("package", packageName, null))
+        openSystemSettings(intent, Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun openBatterySettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            openSystemSettings(intent, Intent(Settings.ACTION_SETTINGS))
+        } else {
+            openSystemSettings(Intent(Settings.ACTION_SETTINGS), Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun openSystemSettings(primary: Intent, fallback: Intent) {
+        runCatching { startActivity(primary) }
+            .onFailure { runCatching { startActivity(fallback) } }
     }
 }
