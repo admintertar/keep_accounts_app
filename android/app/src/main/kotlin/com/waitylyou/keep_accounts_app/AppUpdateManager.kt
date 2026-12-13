@@ -111,7 +111,7 @@ object AppUpdateManager {
                 val manifestAsset = (0 until assets.length())
                     .mapNotNull { assets.optJSONObject(it) }
                     .firstOrNull { it.optString("name") == "update.json" }
-                    ?: return mapOf("status" to "unavailable", "available" to false)
+                    ?: error("Release is missing update.json")
                 val manifestUrl = manifestAsset.getString("browser_download_url")
                 check(
                     manifestUrl.startsWith(
@@ -124,6 +124,7 @@ object AppUpdateManager {
                 if (latestVersionCode <= currentVersionCode) {
                     return mapOf("status" to "current", "available" to false)
                 }
+                val apkUrl = assetUrl(assets, manifest.getString("apkName"))
                 return mapOf(
                     "status" to "available",
                     "available" to true,
@@ -134,7 +135,7 @@ object AppUpdateManager {
                     "sha256" to manifest.getString("sha256"),
                     "releaseNotes" to release.optString("body"),
                     "releaseUrl" to release.optString("html_url"),
-                    "apkUrl" to assetUrl(assets, manifest.getString("apkName")),
+                    "apkUrl" to apkUrl,
                 )
             } catch (error: Exception) {
                 lastError = error
