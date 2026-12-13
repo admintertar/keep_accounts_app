@@ -35,6 +35,61 @@ void main() {
     expect(find.text('已确认记账 · 盒马鲜生'), findsOneWidget);
   });
 
+  testWidgets('可以编辑已入账记录并保留原时间和来源', (tester) async {
+    const channel = MethodChannel(
+      'com.waitylyou.keep_accounts_app/notifications',
+    );
+    Map<String, dynamic>? savedEntry;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'saveLedgerEntries') {
+            final entries = (call.arguments as Map)['entries'] as List<dynamic>;
+            savedEntry = Map<String, dynamic>.from(entries.single as Map);
+            return true;
+          }
+          return null;
+        });
+
+    const entry = LedgerEntry(
+      merchant: '便利店',
+      amount: 12.50,
+      category: '购物',
+      time: '昨天 19:20',
+      channel: '支付宝',
+      source: EntrySource.automatic,
+      candidateKey: 'payment-123',
+      id: 'payment-123',
+      note: '矿泉水',
+    );
+    await tester.pumpWidget(const MyApp(initialEntries: [entry]));
+
+    await tester.tap(find.byTooltip('编辑记录'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), '20.00');
+    await tester.enterText(find.byType(TextField).at(1), '超市');
+    await tester.enterText(find.byType(TextField).at(2), '日用品');
+    await tester.tap(find.text('保存修改'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('超市'), findsOneWidget);
+    expect(find.text('昨天 19:20'), findsOneWidget);
+    expect(find.text('自动识别'), findsOneWidget);
+    expect(find.text('-¥20.00'), findsOneWidget);
+    expect(find.text('记录已更新'), findsOneWidget);
+    expect(savedEntry, isNotNull);
+    expect(savedEntry!['id'], 'payment-123');
+    expect(savedEntry!['candidateKey'], 'payment-123');
+    expect(savedEntry!['time'], '昨天 19:20');
+    expect(savedEntry!['channel'], '支付宝');
+    expect(savedEntry!['source'], 'automatic');
+    expect(savedEntry!['merchant'], '超市');
+    expect(savedEntry!['amount'], 20.0);
+    expect(savedEntry!['note'], '日用品');
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
   testWidgets('可以切换分析与设置页面', (tester) async {
     await tester.pumpWidget(const MyApp());
 

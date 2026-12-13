@@ -851,6 +851,38 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     unawaited(_persistLedgerEntries());
   }
 
+  Future<void> _editEntry(LedgerEntry entry) async {
+    if (entry.pending) return;
+    final result = await showModalBottomSheet<_NewEntry>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _surfaceElevated,
+      showDragHandle: true,
+      builder: (context) =>
+          _ManualEntrySheet(categories: _categories, initialEntry: entry),
+    );
+    if (result == null || !mounted) return;
+    final index = _entries.indexOf(entry);
+    if (index < 0) return;
+    setState(() {
+      _entries[index] = LedgerEntry(
+        merchant: result.merchant,
+        amount: result.amount,
+        category: result.category,
+        time: entry.time,
+        channel: entry.channel,
+        source: entry.source,
+        pending: entry.pending,
+        type: result.type,
+        note: result.note,
+        candidateKey: entry.candidateKey,
+        id: entry.id,
+      );
+    });
+    _showSnack('记录已更新');
+    unawaited(_persistLedgerEntries());
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -1319,6 +1351,17 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
                 ),
             ],
           ),
+          if (!entry.pending) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: '编辑记录',
+              onPressed: () => _editEntry(entry),
+              visualDensity: VisualDensity.compact,
+              iconSize: 19,
+              color: _inkMuted,
+              icon: const Icon(Icons.edit_outlined),
+            ),
+          ],
         ],
       ),
     );
@@ -2438,22 +2481,38 @@ class _NewEntry {
 }
 
 class _ManualEntrySheet extends StatefulWidget {
-  const _ManualEntrySheet({required this.categories});
+  const _ManualEntrySheet({required this.categories, this.initialEntry});
 
   final List<String> categories;
+  final LedgerEntry? initialEntry;
 
   @override
   State<_ManualEntrySheet> createState() => _ManualEntrySheetState();
 }
 
 class _ManualEntrySheetState extends State<_ManualEntrySheet> {
-  final _amountController = TextEditingController();
-  final _merchantController = TextEditingController();
-  final _noteController = TextEditingController();
-  late final List<String> _categories = widget.categories;
-  late String _category = _categories.first;
-  EntryType _type = EntryType.expense;
+  late final TextEditingController _amountController;
+  late final TextEditingController _merchantController;
+  late final TextEditingController _noteController;
+  late final List<String> _categories = [
+    ...widget.categories,
+    if (widget.initialEntry case final entry?)
+      if (!widget.categories.contains(entry.category)) entry.category,
+  ];
+  late String _category = widget.initialEntry?.category ?? _categories.first;
+  late EntryType _type = widget.initialEntry?.type ?? EntryType.expense;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final entry = widget.initialEntry;
+    _amountController = TextEditingController(
+      text: entry?.amount.toStringAsFixed(2) ?? '',
+    );
+    _merchantController = TextEditingController(text: entry?.merchant ?? '');
+    _noteController = TextEditingController(text: entry?.note ?? '');
+  }
 
   @override
   void dispose() {
@@ -2494,13 +2553,13 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              '记一笔',
+            Text(
+              widget.initialEntry == null ? '记一笔' : '编辑记录',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
             ),
             const SizedBox(height: 4),
-            const Text(
-              '记录当下，账目更清楚',
+            Text(
+              widget.initialEntry == null ? '记录当下，账目更清楚' : '调整金额、商户、分类或备注',
               style: TextStyle(color: _inkMuted, fontSize: 13),
             ),
             const SizedBox(height: 18),
@@ -2515,6 +2574,11 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
                   value: EntryType.income,
                   label: Text('收入'),
                   icon: Icon(Icons.arrow_downward_rounded),
+                ),
+                ButtonSegment(
+                  value: EntryType.refund,
+                  label: Text('退款'),
+                  icon: Icon(Icons.replay_rounded),
                 ),
               ],
               selected: {_type},
@@ -2589,11 +2653,14 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
               child: FilledButton.icon(
                 onPressed: _save,
                 icon: const Icon(Icons.check_rounded),
-                label: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 4),
+                label: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Text(
-                    '保存记录',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    widget.initialEntry == null ? '保存记录' : '保存修改',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
               ),
