@@ -10,7 +10,7 @@ description: 为小账本准备 Android 签名 APK 和更新清单，或在 GitH
 ## 确定版本和发布提交
 
 1. 检查 `git status --short --branch`、本地和远程分支、标签及 GitHub 最新稳定 Release。用 `git branch --no-merged main` 找出尚未合入的分支，先读差异，再按本次发布范围处理。保留工作区中与发布无关的改动。
-2. 在 `pubspec.yaml` 更新 `version: X.Y.Z+N`。`X.Y.Z` 对应应用版本和标签 `vX.Y.Z`。`N` 必须高于上一版公开 APK 实际使用的 `versionCode`，也要高于本次承诺覆盖的旧包版本码。以已发布的 `update.json` 或 `aapt dump badging` 的读数为准。`1.0.3` 的通用 APK 是 `2005`。Flutter 的 `--split-per-abi` 会给每种 ABI 加版本码偏移。
+2. 在 `pubspec.yaml` 更新 `version: X.Y.Z+N`。`X.Y.Z` 对应应用版本和标签 `vX.Y.Z`。`N` 必须高于上一版公开 APK 实际使用的 `versionCode`，也要高于本次承诺覆盖的旧包版本码。以已发布的 `update.json` 或 `aapt dump badging` 的读数为准。`1.0.3` 的 ARM64 APK 使用版本码 `2005`。Flutter 的 `--split-per-abi` 会给每种 ABI 加版本码偏移，本项目发布不使用该选项。
 3. 需要创建发布分支时使用 `release/X.Y.Z`。在最终发布提交上构建，记录提交 SHA。需要合入 `main` 时先确认该分支可快进。让发布分支、标签和 APK 对应同一个提交。
 
 ## 配置签名并准备附件

@@ -19,7 +19,7 @@
 
 ## 现有版本怎么迁移
 
-项目当前包名是 `com.waitylyou.keep_accounts_app`，应用版本为 `1.0.3`。Release 构建沿用原有自签名证书，以支持覆盖升级。已发布的 `1.0.3` 通用 APK 版本码为 `2005`。后续发布使用 `flutter build apk --release --target-platform android-arm64` 生成单个 ARM64 APK，签名后读取 APK 的实际版本码生成更新清单。该包要求设备支持 `arm64-v8a`。
+项目当前包名是 `com.waitylyou.keep_accounts_app`，应用版本为 `1.0.4`。Release 构建沿用原有自签名证书，以支持覆盖升级。`1.0.3` 的 ARM64 APK 版本码为 `2005`。本版本使用版本码 `2006`，之后从 APK 本身读取最终版本码生成更新清单。发布仅使用 `flutter build apk --release --target-platform android-arm64` 生成 ARM64 APK，要求设备支持 `arm64-v8a`。
 
 自签名发布使用该稳定 keystore 对所有 Release 包签名。签名文件与密码保存在受控设备并备份，禁止放入 GitHub 仓库或 APK 附件。应用安装后每次更新必须继续使用相同密钥，包名相同且 `versionCode` 递增。密钥丢失后旧安装无法直接覆盖升级。Android 覆盖更新要求包名和签名证书匹配。[Android 更新匹配规则](https://developer.android.com/google/play/app-updates) · [应用签名](https://developer.android.com/studio/publish/app-signing)
 
