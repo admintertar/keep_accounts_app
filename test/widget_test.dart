@@ -104,6 +104,32 @@ void main() {
     expect(find.text('支付通知读取'), findsOneWidget);
   });
 
+  testWidgets('设置页可以查询 GitHub 最新版本', (tester) async {
+    const channel = MethodChannel(
+      'com.waitylyou.keep_accounts_app/notifications',
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'checkForAppUpdate') {
+            return {'status': 'current', 'available': false};
+          }
+          return null;
+        });
+
+    await tester.pumpWidget(const MyApp());
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('点击检查 GitHub 最新版本'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已是最新版本'), findsOneWidget);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
   testWidgets('可以选择自动入账或逐笔确认', (tester) async {
     const channel = MethodChannel(
       'com.waitylyou.keep_accounts_app/notifications',

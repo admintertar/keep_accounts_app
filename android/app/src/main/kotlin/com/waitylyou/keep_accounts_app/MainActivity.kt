@@ -2,8 +2,11 @@ package com.waitylyou.keep_accounts_app
 
 import android.app.NotificationManager
 import android.app.ActivityManager
+import android.os.Handler
+import android.os.Looper
 import android.content.ComponentName
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -30,7 +33,20 @@ class MainActivity : FlutterActivity() {
         const val SAVE_CATEGORIES = "saveCategories"
         const val LIST_MERCHANT_MAPPINGS = "listMerchantMappings"
         const val SAVE_MERCHANT_MAPPINGS = "saveMerchantMappings"
+        const val APP_VERSION_INFO = "appVersionInfo"
+        const val CHECK_FOR_APP_UPDATE = "checkForAppUpdate"
+        const val DOWNLOAD_AND_INSTALL_UPDATE = "downloadAndInstallUpdate"
+        const val OPEN_UPDATE_INSTALLER = "openUpdateInstaller"
+        const val REQUEST_UPDATE_INSTALL_PERMISSION = "requestUpdateInstallPermission"
+        const val APP_UPDATE_DOWNLOAD_PROGRESS = "appUpdateDownloadProgress"
+        const val CANCEL_APP_UPDATE_DOWNLOAD = "cancelAppUpdateDownload"
+        const val OPEN_APP_RELEASE_PAGE = "openAppReleasePage"
+        const val SHOULD_CHECK_APP_UPDATE_AUTOMATICALLY = "shouldCheckAppUpdateAutomatically"
+        const val MARK_AUTOMATIC_APP_UPDATE_CHECK_COMPLETE = "markAutomaticAppUpdateCheckComplete"
     }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var verifiedUpdateFile: java.io.File? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -42,6 +58,110 @@ class MainActivity : FlutterActivity() {
                     LISTENER_DIAGNOSTICS -> result.success(
                         listenerDiagnostics(),
                     )
+                    APP_VERSION_INFO -> result.success(AppUpdateManager.currentAppInfo(this))
+                    SHOULD_CHECK_APP_UPDATE_AUTOMATICALLY -> result.success(
+                        AppUpdateManager.shouldCheckAutomatically(this),
+                    )
+                    MARK_AUTOMATIC_APP_UPDATE_CHECK_COMPLETE -> {
+                        AppUpdateManager.markAutomaticCheckComplete(this)
+                        result.success(null)
+                    }
+                    CHECK_FOR_APP_UPDATE -> AppUpdateManager.checkForUpdate(this) { update ->
+                        mainHandler.post {
+                            update.fold(
+                                onSuccess = result::success,
+                                onFailure = { result.error("update_unavailable", it.message, null) },
+                            )
+                        }
+                    }
+                    DOWNLOAD_AND_INSTALL_UPDATE -> {
+                        val manifest = call.arguments as? Map<*, *>
+                        if (manifest == null) {
+                            result.error("invalid_arguments", "update manifest is required", null)
+                        } else {
+                            AppUpdateManager.download(this, manifest) { downloaded ->
+                                mainHandler.post {
+                                    downloaded.fold(
+                                        onSuccess = { file ->
+                                            verifiedUpdateFile = file
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                                !packageManager.canRequestPackageInstalls()
+                                            ) {
+                                                result.success(mapOf("status" to "permission_required"))
+                                            } else {
+                                                runCatching {
+                                                    AppUpdateManager.openInstaller(this, file)
+                                                }.onSuccess {
+                                                    result.success(mapOf("status" to "installer_opened"))
+                                                }.onFailure { error ->
+                                                    result.error("installer_unavailable", error.message, null)
+                                                }
+                                            }
+                                        },
+                                        onFailure = { error ->
+                                            val code = if (error.message?.contains("hash", true) == true ||
+                                                error.message?.contains("signer", true) == true ||
+                                                error.message?.contains("APK", true) == true ||
+                                                error.message?.contains("size", true) == true ||
+                                                error.message?.contains("version", true) == true ||
+                                                error.message?.contains("package name", true) == true
+                                            ) "verification_failed" else "download_failed"
+                                            result.error(code, error.message, null)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OPEN_UPDATE_INSTALLER -> {
+                        val file = verifiedUpdateFile
+                        if (file == null || !file.exists()) {
+                            result.error("update_file_missing", "Download the update first", null)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            result.success(false)
+                        } else {
+                            runCatching {
+                                AppUpdateManager.openInstaller(this, file)
+                            }.onSuccess {
+                                result.success(true)
+                            }.onFailure { error ->
+                                result.error("installer_unavailable", error.message, null)
+                            }
+                        }
+                    }
+                    APP_UPDATE_DOWNLOAD_PROGRESS -> result.success(AppUpdateManager.downloadProgress())
+                    CANCEL_APP_UPDATE_DOWNLOAD -> {
+                        AppUpdateManager.cancelDownload()
+                        result.success(null)
+                    }
+                    OPEN_APP_RELEASE_PAGE -> {
+                        runCatching {
+                            startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/admintertar/keep_accounts_app/releases/latest"),
+                                ),
+                            )
+                        }.onSuccess {
+                            result.success(true)
+                        }.onFailure { error ->
+                            result.error("browser_unavailable", error.message, null)
+                        }
+                    }
+                    REQUEST_UPDATE_INSTALL_PERMISSION -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                                .setData(android.net.Uri.parse("package:$packageName"))
+                            openSystemSettings(intent, Intent(Settings.ACTION_SETTINGS))
+                            result.success(false)
+                        } else {
+                            result.success(true)
+                        }
+                    }
                     IS_AUTO_RECORD_ENABLED -> result.success(
                         PaymentNotificationStore.isAutoRecordEnabled(this),
                     )

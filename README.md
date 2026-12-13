@@ -22,12 +22,16 @@ flutter build apk --debug
 构建可分发的 Release 包：
 
 ```bash
-flutter build apk --release --split-per-abi
+flutter build apk --release --build-number=2005
+python3 scripts/create_update_manifest.py build/app/outputs/flutter-apk/app-release.apk \
+  --aapt "$ANDROID_HOME/build-tools/36.0.0/aapt" \
+  --output build/app/outputs/flutter-apk/update.json \
+  --apk-name keep-accounts.apk
 ```
 
-APK 输出在 `build/app/outputs/flutter-apk/`。`app-arm64-v8a-release.apk` 适用于大多数近年安卓手机，`app-armeabi-v7a-release.apk` 适用于较老的 32 位 ARM 设备。
+APK 输出在 `build/app/outputs/flutter-apk/`。通用 Release 包使用稳定的自签名证书，版本码在已有安装上持续递增。`android/key.properties` 和 `android/keystore/keep-accounts-release.jks` 已加入忽略规则，不会提交。首次配置时需安全备份 keystore，并避免重建密钥。
 
-本次 arm64 Release APK 为 [app-arm64-v8a-release.apk](</Volumes/DATA/work-space2/com.waitylyou/keep_accounts_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk>)，SHA-256：`4b9069da1581efa5c738c9c4f2577bf46ea0a08176207cee521ab07b40b72806`。最新调试 APK 为 [app-debug.apk](</Volumes/DATA/work-space2/com.waitylyou/keep_accounts_app/build/app/outputs/flutter-apk/app-debug.apk>)，SHA-256：`9874369904dece6dd41d95d6c2580c23fe0d85d55553ffaaa9715f6ca7044e0a`。
+GitHub Releases 分发、应用内检查更新和旧版账本迁移见 [Android 更新方案](docs/android-app-updates.md)。
 
 ## 开启支付通知识别
 

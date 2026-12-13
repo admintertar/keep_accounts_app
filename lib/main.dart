@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
   runApp(const MyApp());
@@ -266,6 +267,13 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   bool _autoRecordEnabled = true;
   int _autoRecordPreferenceRevision = 0;
   bool _syncingCandidates = false;
+  bool _checkingForUpdates = false;
+  bool _pendingUpdateInstallPermission = false;
+  String _appVersion = '1.0.3';
+  String _updateStatus = '点击检查 GitHub 最新版本';
+  double? _updateProgress;
+  bool _downloadingUpdate = false;
+  Map<String, dynamic>? _availableUpdate;
   late final Timer _candidateSyncTimer;
   final List<LedgerEntry> _entries = [];
   List<String> _categories = _defaultCategories;
@@ -279,6 +287,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     _refreshNotificationAccess();
     _refreshListenerDiagnostics();
     _refreshAutoRecordPreference();
+    _loadAppVersion();
     _restoreCategorizationSettings();
     _candidateSyncTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
@@ -286,6 +295,24 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
         _refreshListenerDiagnostics();
       }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkForUpdatesAutomatically();
+    });
+  }
+
+  Future<void> _checkForUpdatesAutomatically() async {
+    try {
+      final shouldCheck = await _notificationChannel.invokeMethod<bool>(
+        'shouldCheckAppUpdateAutomatically',
+      );
+      if (shouldCheck == true && mounted) {
+        await _checkForUpdates(automatic: true);
+      }
+    } on MissingPluginException {
+      // App updates are available only in the native Android application.
+    } on PlatformException {
+      // Update checking must not interrupt ledger use.
+    }
   }
 
   Future<void> _restoreCategorizationSettings() async {
@@ -302,6 +329,177 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     await _syncPaymentCandidates();
   }
 
+  Future<void> _loadAppVersion() async {
+    try {
+      final packageInfo = await PackageInfo.fromPlatform();
+      if (mounted) setState(() => _appVersion = packageInfo.version);
+    } on PlatformException {
+      // Keep the package version fallback if platform metadata is unavailable.
+    }
+  }
+
+  Future<void> _checkForUpdates({bool automatic = false}) async {
+    if (_checkingForUpdates) return;
+    setState(() {
+      _checkingForUpdates = true;
+      _updateStatus = '正在检查更新…';
+    });
+    try {
+      final result = await _notificationChannel
+          .invokeMapMethod<String, dynamic>('checkForAppUpdate');
+      if (!mounted) return;
+      if (automatic) {
+        unawaited(
+          _notificationChannel.invokeMethod<void>(
+            'markAutomaticAppUpdateCheckComplete',
+          ),
+        );
+      }
+      setState(() {
+        _availableUpdate = result?['available'] == true ? result : null;
+        _updateStatus = switch (result?['status']) {
+          'available' => '发现新版本 ${result?['versionName'] ?? ''}',
+          'current' => '已是最新版本',
+          'unavailable' => '暂时无法连接更新服务，可稍后重试',
+          _ => '更新服务暂不可用，可稍后重试',
+        };
+      });
+    } on MissingPluginException {
+      if (mounted) setState(() => _updateStatus = '请安装 Android 版本后检查更新');
+    } on PlatformException {
+      if (mounted) setState(() => _updateStatus = '检查失败，可稍后重试');
+    } finally {
+      if (mounted) setState(() => _checkingForUpdates = false);
+    }
+  }
+
+  Future<void> _downloadAndInstallUpdate() async {
+    final update = _availableUpdate;
+    if (update == null) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('更新到 ${update['versionName']}？'),
+        content: SingleChildScrollView(
+          child: Text(
+            '${_formatUpdateSize(update['sizeBytes'])}\n\n'
+            '${(update['releaseNotes'] as String?)?.trim().isNotEmpty == true ? update['releaseNotes'] : '此版本没有更新说明。'}',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('下载并安装'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    setState(() {
+      _updateStatus = '正在准备下载…';
+      _updateProgress = 0;
+      _downloadingUpdate = true;
+    });
+    final progressTimer = Timer.periodic(const Duration(milliseconds: 400), (
+      _,
+    ) {
+      _refreshUpdateDownloadProgress();
+    });
+    try {
+      final result = await _notificationChannel
+          .invokeMapMethod<String, dynamic>('downloadAndInstallUpdate', update);
+      if (!mounted) return;
+      if (result?['status'] == 'permission_required') {
+        _pendingUpdateInstallPermission = true;
+        setState(() => _updateStatus = '请允许小账本安装外部应用，返回后继续');
+        await _notificationChannel.invokeMethod<bool>(
+          'requestUpdateInstallPermission',
+        );
+      } else {
+        setState(() => _updateStatus = '已交给 Android 安装程序，请确认安装');
+      }
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      final message = switch (error.code) {
+        'install_permission_required' => '请允许小账本安装外部应用后重试',
+        'download_failed' when error.message?.contains('cancelled') == true =>
+          '下载已取消',
+        'download_failed' => '下载失败，可检查网络后重试',
+        'verification_failed' => '安装包校验失败，已取消安装',
+        _ => '暂时无法启动安装，请稍后重试',
+      };
+      setState(() => _updateStatus = message);
+    } finally {
+      progressTimer.cancel();
+      _downloadingUpdate = false;
+      if (mounted) setState(() => _updateProgress = null);
+    }
+  }
+
+  Future<void> _refreshUpdateDownloadProgress() async {
+    if (!_downloadingUpdate) return;
+    try {
+      final progress = await _notificationChannel
+          .invokeMapMethod<String, dynamic>('appUpdateDownloadProgress');
+      if (!mounted || progress == null) return;
+      final downloaded = (progress['downloadedBytes'] as num?)?.toDouble() ?? 0;
+      final total = (progress['totalBytes'] as num?)?.toDouble() ?? 0;
+      setState(() {
+        _updateProgress = total > 0 ? (downloaded / total).clamp(0, 1) : null;
+        if (total > 0) {
+          _updateStatus =
+              '正在下载 ${(downloaded / (1024 * 1024)).toStringAsFixed(1)} / ${(total / (1024 * 1024)).toStringAsFixed(1)} MB';
+        }
+      });
+    } on PlatformException {
+      // Keep the existing status if progress is temporarily unavailable.
+    }
+  }
+
+  Future<void> _cancelUpdateDownload() async {
+    try {
+      await _notificationChannel.invokeMethod<void>('cancelAppUpdateDownload');
+    } on PlatformException {
+      // The download can still be cancelled by dismissing the progress action.
+    }
+  }
+
+  String _formatUpdateSize(dynamic value) {
+    if (value is! num || value <= 0) return '安装包大小未知';
+    final megabytes = value / (1024 * 1024);
+    return '${megabytes.toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _openVerifiedUpdateInstaller() async {
+    _pendingUpdateInstallPermission = false;
+    try {
+      final opened = await _notificationChannel.invokeMethod<bool>(
+        'openUpdateInstaller',
+      );
+      if (mounted) {
+        setState(
+          () => _updateStatus = opened == true
+              ? '已交给 Android 安装程序，请确认安装'
+              : '仍缺少安装权限，可重新下载后重试',
+        );
+      }
+    } on PlatformException {
+      if (mounted) setState(() => _updateStatus = '无法启动系统安装程序，请稍后重试');
+    }
+  }
+
+  Future<void> _openAppReleasePage() async {
+    try {
+      await _notificationChannel.invokeMethod<bool>('openAppReleasePage');
+    } on PlatformException {
+      if (mounted) setState(() => _updateStatus = '无法打开浏览器，请稍后重试');
+    }
+  }
+
   @override
   void dispose() {
     _candidateSyncTimer.cancel();
@@ -316,6 +514,8 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       _refreshListenerDiagnostics();
       _refreshAutoRecordPreference();
       _syncPaymentCandidates();
+      _checkForUpdatesAutomatically();
+      if (_pendingUpdateInstallPermission) _openVerifiedUpdateInstaller();
     }
   }
 
@@ -1746,6 +1946,54 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
               ),
             ),
           ]),
+          _settingsSection('应用更新', [
+            _settingTile(
+              icon: Icons.system_update_alt_rounded,
+              color: _brand,
+              title: '小账本 v$_appVersion',
+              subtitle: _updateStatus,
+              trailing: _downloadingUpdate
+                  ? IconButton(
+                      tooltip: '取消下载',
+                      onPressed: _cancelUpdateDownload,
+                      icon: const Icon(Icons.close_rounded),
+                    )
+                  : _checkingForUpdates
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      _availableUpdate == null
+                          ? Icons.refresh_rounded
+                          : Icons.download_rounded,
+                      color: _brand,
+                    ),
+              onTap: _downloadingUpdate
+                  ? null
+                  : _availableUpdate == null
+                  ? _checkForUpdates
+                  : _downloadAndInstallUpdate,
+            ),
+            if (_updateStatus.contains('连接更新服务') ||
+                _updateStatus.contains('更新服务暂不可用') ||
+                _updateStatus.contains('检查失败') ||
+                _updateStatus.contains('下载失败'))
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _openAppReleasePage,
+                  icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                  label: const Text('打开 GitHub 发布页'),
+                ),
+              ),
+            if (_downloadingUpdate)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: LinearProgressIndicator(value: _updateProgress),
+              ),
+          ]),
           const SizedBox(height: 4),
           ExpansionTile(
             leading: const Icon(Icons.battery_saver_outlined, color: _inkMuted),
@@ -1779,7 +2027,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
           const SizedBox(height: 10),
           Center(
             child: Text(
-              '小账本 v1.0.1',
+              '小账本 v$_appVersion',
               style: TextStyle(
                 color: _inkMuted.withValues(alpha: 0.7),
                 fontSize: 12,
