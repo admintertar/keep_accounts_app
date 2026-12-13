@@ -2,7 +2,7 @@
 
 ## 分发渠道
 
-用 GitHub 仓库 `admintertar/keep_accounts_app` 的 Releases 免费托管 APK 和更新说明。该仓库已确认为公开仓库，默认分支 `main`，检查时还没有 Release。GitHub 每个 Release 最多允许 1,000 个附件，单个附件须小于 2 GiB，文档列明 Release 总大小和下载带宽无上限。首版可本机签包并手动上传。后续如果在公开仓库运行 GitHub Actions，标准托管 runner 免费，私有仓库的 Actions 按套餐额度计量。[Releases 限额](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) · [Actions 计费](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+用 GitHub 仓库 `admintertar/keep_accounts_app` 的 Releases 免费托管 APK 和更新说明。该仓库为公开仓库，默认分支是 `main`。GitHub 每个 Release 最多允许 1,000 个附件，单个附件须小于 2 GiB，文档列明 Release 总大小和下载带宽无上限。后续如果在公开仓库运行 GitHub Actions，标准托管 runner 免费，私有仓库的 Actions 按套餐额度计量。[Releases 限额](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) · [Actions 计费](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
 
 ## 用户怎么更新
 
@@ -13,13 +13,13 @@
 
 ## 发布附件与客户端校验
 
-- 每个稳定 Release 包含通用包 `keep-accounts.apk` 和 `update.json`。发布脚本从最终签名的 APK 读取包名、`versionName`、`versionCode`，并生成字节数和 SHA-256。`update.json` 记录 `schemaVersion`、`packageName`、`versionName`、`versionCode`、`apkName`、`sizeBytes`、`sha256`。Release 正文给用户看更新说明。
+- 后续稳定 Release 提供仅包含 `arm64-v8a` 的 `keep-accounts.apk` 和 `update.json`。发布脚本从最终签名的 APK 读取包名、`versionName`、`versionCode`，并生成字节数和 SHA-256。`update.json` 记录 `schemaVersion`、`packageName`、`versionName`、`versionCode`、`apkName`、`sizeBytes`、`sha256`。Release 正文给用户看更新说明。
 - App 优先查询经实测可访问的国内加速地址 `gh-proxy.com` 与 `gh-proxy.org`，最后才连接 GitHub 直链。附件下载按同样顺序逐个回退。代理可能变更、限速或停止服务，超时后自动试下一个，全部失败时允许用户重试。更新发现后先显示版本、大小和 Release 正文，用户点击后才下载。客户端下载阶段使用 `GET /repos/admintertar/keep_accounts_app/releases/latest`，再读取其中的 `browser_download_url`。公开查询无需账号令牌，匿名 REST 主限额是同一出口 IP 每小时 60 次。前台自动检查按天缓存，接口限流时按 GitHub 响应退避。[最新 Release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) · [REST API 限流](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 - Flutter 负责设置入口、版本说明和进度。Kotlin 读取本机版本、在应用私有目录管理下载，并通过 Android 系统安装程序交接。只有用户允许安装外部应用后才打开安装确认页。安装前核对文件大小、SHA-256、APK 包名、实际版本码和安装包证书。候选 APK 的签名证书必须匹配本机已安装版本的正式证书。下载时仅连接预期的 GitHub、两个加速站以及附件 CDN，分段写入临时文件，校验完成才转为可安装状态。系统安装器最终验证 APK 签名并决定是否允许覆盖。[Android 更新匹配规则](https://developer.android.com/google/play/app-updates)
 
 ## 现有版本怎么迁移
 
-项目当前包名是 `com.waitylyou.keep_accounts_app`，应用版本为 `1.0.3`。Release 构建沿用当前项目 debug keystore 的自签名证书。该证书与此前已生成的 Release APK 相同，因此可用于当前安装群的兼容升级。通用 APK 的版本码设置为 `2005`，高于测试设备上曾安装的 `2004`。Flutter 按 ABI 分包时会给版本码前缀，发布更新清单应使用 ARM64 通用构建，不要直接使用带 ABI 前缀的分包版本码。
+项目当前包名是 `com.waitylyou.keep_accounts_app`，应用版本为 `1.0.3`。Release 构建沿用原有自签名证书，以支持覆盖升级。已发布的 `1.0.3` 通用 APK 版本码为 `2005`。后续发布使用 `flutter build apk --release --target-platform android-arm64` 生成单个 ARM64 APK，签名后读取 APK 的实际版本码生成更新清单。该包要求设备支持 `arm64-v8a`。
 
 自签名发布使用该稳定 keystore 对所有 Release 包签名。签名文件与密码保存在受控设备并备份，禁止放入 GitHub 仓库或 APK 附件。应用安装后每次更新必须继续使用相同密钥，包名相同且 `versionCode` 递增。密钥丢失后旧安装无法直接覆盖升级。Android 覆盖更新要求包名和签名证书匹配。[Android 更新匹配规则](https://developer.android.com/google/play/app-updates) · [应用签名](https://developer.android.com/studio/publish/app-signing)
 
@@ -30,7 +30,7 @@
 - Android 设置页已加入版本检查入口。客户端依次查询两个国内加速站，然后回退 GitHub 直链，解析最新稳定 Release 的 `update.json` 和 APK 附件。
 - 开始下载前向用户显示 Release 正文与文件大小。下载完成后校验预期长度、SHA-256、包名、安装包版本码高于本机版本码、APK 签名证书与已安装应用一致。之后调用 Android 系统安装程序，由用户确认安装。
 - `gh-proxy.com`、`gh-proxy.org` 是第三方服务，当前仅对网络连通性做了请求测试。它们的服务持续性、手机网络覆盖、附件重定向方式及大文件下载仍需真机验证。代理只负责传输，哈希和系统签名验证失败时拒绝安装。
-- GitHub 仓库初始为空，仍需发布首个 APK Release。上传附件必须包含 `update.json` 及名称与清单完全相同的 APK。自签名 keystore 必须通过项目配置提供，当前机器环境中的 debug keystore 不应作为长期生产秘密直接上传或放进项目。
+- 首个 APK Release 已发布。签名配置、打包和附件校验流程见项目内的 [keep-accounts-release Skill](../.agents/skills/keep-accounts-release/SKILL.md)。
 
 ## 实施与验收
 

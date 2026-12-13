@@ -19,19 +19,20 @@ flutter run
 flutter build apk --debug
 ```
 
-构建可分发的 Release 包：
+构建仅包含 `arm64-v8a` 的 Release 包。
 
 ```bash
-flutter build apk --release --build-number=2005
-python3 scripts/create_update_manifest.py build/app/outputs/flutter-apk/app-release.apk \
+flutter build apk --release --target-platform android-arm64
+out=build/app/outputs/flutter-apk
+cp "$out/app-release.apk" "$out/keep-accounts.apk"
+python3 scripts/create_update_manifest.py "$out/keep-accounts.apk" \
   --aapt "$ANDROID_HOME/build-tools/36.0.0/aapt" \
-  --output build/app/outputs/flutter-apk/update.json \
-  --apk-name keep-accounts.apk
+  --output "$out/update.json"
 ```
 
-APK 输出在 `build/app/outputs/flutter-apk/`。通用 Release 包使用稳定的自签名证书，版本码在已有安装上持续递增。`android/key.properties` 和 `android/keystore/keep-accounts-release.jks` 已加入忽略规则，不会提交。首次配置时需安全备份 keystore，并避免重建密钥。
+APK 输出在 `build/app/outputs/flutter-apk/`，适用于支持 `arm64-v8a` 的设备。Release 包使用稳定的自签名证书，版本码在已有安装上持续递增。`android/key.properties` 和 `android/keystore/keep-accounts-release.jks` 已加入忽略规则，不会提交。首次配置时需安全备份 keystore，并避免重建密钥。
 
-GitHub Releases 分发、应用内检查更新和旧版账本迁移见 [Android 更新方案](docs/android-app-updates.md)。
+打包、签名校验和 GitHub 发布见项目内的 [keep-accounts-release Skill](.agents/skills/keep-accounts-release/SKILL.md)。应用内更新和旧版账本迁移见 [Android 更新方案](docs/android-app-updates.md)。
 
 ## 开启支付通知识别
 
