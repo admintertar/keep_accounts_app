@@ -391,6 +391,7 @@ object PaymentNotificationStore {
         put("type", optString("type"))
         put("note", optString("note"))
         put("candidateKey", if (isNull("candidateKey")) null else optString("candidateKey"))
+        put("timeEpochMillis", if (isNull("timeEpochMillis")) null else optLong("timeEpochMillis"))
     }
 
     private fun toMap(candidate: JSONObject): Map<String, Any?> = buildMap {
@@ -428,6 +429,7 @@ object PaymentNotificationStore {
         put("category", categoryName(context, merchant))
         put("time", java.text.SimpleDateFormat("M月d日 HH:mm", java.util.Locale.SIMPLIFIED_CHINESE)
             .format(java.util.Date(postedAt)))
+        put("timeEpochMillis", postedAt)
         put("channel", PaymentNotificationParser.sourceName(sourcePackage) ?: sourcePackage)
         put("source", "automatic")
         put("pending", false)

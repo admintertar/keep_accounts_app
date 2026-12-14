@@ -20,9 +20,112 @@ void main() {
 
     expect(find.text('我的账本'), findsOneWidget);
     expect(find.text('本月支出'), findsOneWidget);
+    expect(find.text('本周花销'), findsOneWidget);
     expect(find.text('有一笔待确认'), findsOneWidget);
     expect(find.text('盒马鲜生'), findsOneWidget);
     expect(find.text('确认记账'), findsOneWidget);
+  });
+
+  testWidgets('本周花销按交易日期汇总支出并扣除退款', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1080, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final today = DateUtils.dateOnly(DateTime.now());
+    final weekStart = DateTime(
+      today.year,
+      today.month,
+      today.day - today.weekday + 1,
+    );
+    final todayAt = DateTime(today.year, today.month, today.day, 12);
+    final yesterdayAt = weekStart.add(const Duration(days: 1));
+    final priorWeekAt = weekStart.subtract(const Duration(days: 1));
+    final entries = [
+      LedgerEntry(
+        merchant: '本日午餐',
+        amount: 34,
+        category: '餐饮',
+        time: '今天 12:00',
+        channel: '支付宝',
+        source: EntrySource.manual,
+        timeEpochMillis: todayAt.millisecondsSinceEpoch,
+      ),
+      LedgerEntry(
+        merchant: '本日退款',
+        amount: 6,
+        category: '购物',
+        time: '今天 09:00',
+        channel: '支付宝',
+        source: EntrySource.manual,
+        type: EntryType.refund,
+        timeEpochMillis: DateTime(
+          today.year,
+          today.month,
+          today.day,
+          9,
+        ).millisecondsSinceEpoch,
+      ),
+      LedgerEntry(
+        merchant: '昨日车费',
+        amount: 25,
+        category: '交通',
+        time: '昨天 18:00',
+        channel: '支付宝',
+        source: EntrySource.manual,
+        timeEpochMillis: DateTime(
+          yesterdayAt.year,
+          yesterdayAt.month,
+          yesterdayAt.day,
+          18,
+        ).millisecondsSinceEpoch,
+      ),
+      LedgerEntry(
+        merchant: '本周收入',
+        amount: 900,
+        category: '其他',
+        time: '今天 08:00',
+        channel: '手动添加',
+        source: EntrySource.manual,
+        type: EntryType.income,
+        timeEpochMillis: DateTime(
+          today.year,
+          today.month,
+          today.day,
+          8,
+        ).millisecondsSinceEpoch,
+      ),
+      LedgerEntry(
+        merchant: '上周消费',
+        amount: 300,
+        category: '购物',
+        time: '上周',
+        channel: '支付宝',
+        source: EntrySource.manual,
+        timeEpochMillis: priorWeekAt.millisecondsSinceEpoch,
+      ),
+      LedgerEntry(
+        merchant: '待确认支出',
+        amount: 200,
+        category: '购物',
+        time: '今天 07:00',
+        channel: '支付宝',
+        source: EntrySource.automatic,
+        pending: true,
+        timeEpochMillis: DateTime(
+          today.year,
+          today.month,
+          today.day,
+          7,
+        ).millisecondsSinceEpoch,
+      ),
+    ];
+
+    await tester.pumpWidget(MyApp(initialEntries: entries));
+
+    expect(find.text('本周花销'), findsOneWidget);
+    expect(find.text('¥53.00'), findsOneWidget);
+    expect(find.textContaining(' — '), findsOneWidget);
+    expect(find.byTooltip('¥28.00'), findsOneWidget);
+    expect(find.byTooltip('¥25.00'), findsOneWidget);
+    expect(find.text('本日退款'), findsOneWidget);
   });
 
   testWidgets('可以确认自动识别记录并从待确认队列移除', (tester) async {
@@ -63,17 +166,22 @@ void main() {
     );
     await tester.pumpWidget(const MyApp(initialEntries: [entry]));
 
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -1100),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('编辑记录'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).at(0), '20.00');
     await tester.enterText(find.byType(TextField).at(1), '超市');
     await tester.enterText(find.byType(TextField).at(2), '日用品');
+    await tester.ensureVisible(find.text('保存修改'));
     await tester.tap(find.text('保存修改'));
     await tester.pumpAndSettle();
 
     expect(find.text('超市'), findsOneWidget);
-    expect(find.text('昨天 19:20'), findsOneWidget);
-    expect(find.text('自动识别'), findsOneWidget);
+    expect(find.text('昨天 19:20 · 自动识别'), findsOneWidget);
     expect(find.text('-¥20.00'), findsOneWidget);
     expect(find.text('记录已更新'), findsOneWidget);
     expect(savedEntry, isNotNull);
@@ -102,6 +210,96 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('让小账本更懂你的习惯'), findsOneWidget);
     expect(find.text('支付通知读取'), findsOneWidget);
+  });
+
+  testWidgets('分析页没有历史流水时只列出今年和去年', (tester) async {
+    final currentYear = DateTime.now().year;
+    await tester.pumpWidget(const MyApp());
+    await tester.tap(find.text('分析'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('选择分析月份'));
+    await tester.pumpAndSettle();
+
+    final yearChips = find.descendant(
+      of: find.byKey(const ValueKey('analysis-year-strip')),
+      matching: find.byType(ChoiceChip),
+    );
+    expect(
+      tester.widgetList<ChoiceChip>(yearChips).map((chip) {
+        return (chip.label as Text).data;
+      }),
+      ['$currentYear年', '${currentYear - 1}年'],
+    );
+  });
+
+  testWidgets('分析页可以滑动选择无流水年份和更早的历史月份', (tester) async {
+    final now = DateTime.now();
+    final emptyYear = now.year - 1;
+    final olderYear = now.year - 12;
+    const currentEntry = LedgerEntry(
+      merchant: '当月消费',
+      amount: 25,
+      category: '餐饮',
+      time: '刚刚',
+      channel: '支付宝',
+      source: EntrySource.manual,
+    );
+    final olderEntry = LedgerEntry(
+      merchant: '多年以前',
+      amount: 40,
+      category: '购物',
+      time: '3月4日 12:00',
+      channel: '手动添加',
+      source: EntrySource.manual,
+      timeEpochMillis: DateTime(olderYear, 3, 4, 12).millisecondsSinceEpoch,
+    );
+    await tester.pumpWidget(MyApp(initialEntries: [currentEntry, olderEntry]));
+    await tester.tap(find.text('分析'));
+    await tester.pumpAndSettle();
+
+    final picker = find.byTooltip('选择分析月份');
+    final yearStrip = find.byKey(const ValueKey('analysis-year-strip'));
+    expect(find.text('¥25.00'), findsWidgets);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.text('选择年月'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, '$emptyYear年'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, '12月'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('$emptyYear年12月'), findsOneWidget);
+    expect(find.text('¥0.00'), findsNWidgets(2));
+    expect(find.text('确认或添加支出后，这里会显示分类排行'), findsOneWidget);
+    expect(find.text('确认或添加支出后，这里会显示支付渠道'), findsOneWidget);
+
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    final olderYearChip = find.widgetWithText(ChoiceChip, '$olderYear年');
+    expect(olderYearChip.hitTestable(), findsNothing);
+    final yearList = find.descendant(
+      of: yearStrip,
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      olderYearChip.hitTestable(),
+      240,
+      scrollable: yearList,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(olderYearChip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, '3月'));
+    await tester.pumpAndSettle();
+    expect(find.text('$olderYear年3月'), findsOneWidget);
+    expect(find.text('¥40.00'), findsNWidgets(3));
+
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<ChoiceChip>(olderYearChip.hitTestable()).selected,
+      isTrue,
+    );
   });
 
   testWidgets('设置页可以查询 GitHub 最新版本', (tester) async {
@@ -224,7 +422,7 @@ void main() {
     expect(find.text('宠物'), findsNothing);
     expect(categories, isNot(contains('宠物')));
 
-    await tester.pageBack();
+    await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, 800));
     await tester.pumpAndSettle();
@@ -309,7 +507,7 @@ void main() {
     expect(find.text('星巴克'), findsNothing);
     expect(mappings, isEmpty);
 
-    await tester.pageBack();
+    await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(ListTile, '商户映射'), findsOneWidget);
 
@@ -322,15 +520,122 @@ void main() {
 
     await tester.tap(find.text('记一笔'));
     await tester.pumpAndSettle();
-    expect(find.text('记录当下，账目更清楚'), findsOneWidget);
+    expect(find.text('交易时间'), findsOneWidget);
 
     await tester.enterText(find.widgetWithText(TextField, '金额'), '35.5');
-    await tester.enterText(find.widgetWithText(TextField, '商户 / 用途'), '咖啡店');
+    await tester.enterText(
+      find.widgetWithText(TextField, '商户 / 用途（必填）'),
+      '咖啡店',
+    );
+    await tester.ensureVisible(find.text('保存记录'));
     await tester.tap(find.text('保存记录'));
     await tester.pumpAndSettle();
 
     expect(find.text('请输入有效金额'), findsNothing);
-    expect(find.text('请填写商户或备注'), findsNothing);
+    expect(find.text('请填写商户或用途'), findsNothing);
+    expect(find.text('已添加到本月账本'), findsOneWidget);
+  });
+
+  testWidgets('补记上月支出按选定日期和时间保存并计入上月', (tester) async {
+    const channel = MethodChannel(
+      'com.waitylyou.keep_accounts_app/notifications',
+    );
+    Map<dynamic, dynamic>? savedEntry;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'saveLedgerEntries') return null;
+      savedEntry = ((call.arguments as Map)['entries'] as List).single as Map;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final now = DateTime.now();
+    final transactionTime = DateTime(now.year, now.month - 1, 15, 18, 30);
+    await tester.pumpWidget(const MyApp());
+    await tester.tap(find.text('记一笔'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '金额'), '35.50');
+    await tester.enterText(
+      find.widgetWithText(TextField, '商户 / 用途（必填）'),
+      '上月午餐',
+    );
+    await tester.tap(find.byTooltip('选择日期'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('上个月'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15'));
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('选择时间'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换到文本输入模式'));
+    await tester.pumpAndSettle();
+    final clockFields = find.descendant(
+      of: find.byType(TimePickerDialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(clockFields.at(0), '18');
+    await tester.enterText(clockFields.at(1), '30');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('保存记录'));
+    await tester.tap(find.text('保存记录'));
+    await tester.pumpAndSettle();
+    expect(
+      savedEntry?['timeEpochMillis'],
+      transactionTime.millisecondsSinceEpoch,
+    );
+    final month = '${transactionTime.year}年${transactionTime.month}月';
+    expect(find.text('已添加到$month账本'), findsOneWidget);
+
+    await tester.tap(find.text('分析'));
+    await tester.pumpAndSettle();
+    expect(find.text('¥35.50'), findsNothing);
+    await tester.tap(find.byTooltip('选择分析月份'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(ChoiceChip, '${transactionTime.year}年'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(OutlinedButton, '${transactionTime.month}月'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(month), findsOneWidget);
+    expect(find.text('¥35.50'), findsNWidgets(3));
+  });
+
+  testWidgets('商户必填错误显示在商户字段旁，备注保持可选', (tester) async {
+    await tester.pumpWidget(const MyApp());
+
+    await tester.tap(find.text('记一笔'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '金额'), '12');
+    await tester.ensureVisible(find.text('保存记录'));
+    await tester.tap(find.text('保存记录'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('请填写商户或用途'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((widget) {
+        return widget is TextField &&
+            widget.decoration?.errorText == '请填写商户或用途';
+      }),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.widgetWithText(TextField, '商户 / 用途（必填）'),
+      '面包店',
+    );
+    await tester.pump();
+    expect(find.text('请填写商户或用途'), findsNothing);
+    await tester.ensureVisible(find.text('保存记录'));
+    await tester.tap(find.text('保存记录'));
+    await tester.pumpAndSettle();
     expect(find.text('已添加到本月账本'), findsOneWidget);
   });
 }

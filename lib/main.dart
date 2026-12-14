@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 void main() {
@@ -160,6 +161,9 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: '小账本',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: ThemeData(
         colorScheme: colorScheme.copyWith(
           primary: _brand,
@@ -215,6 +219,7 @@ class LedgerEntry {
     this.note = '',
     this.candidateKey,
     this.id,
+    this.timeEpochMillis,
   });
 
   final String merchant;
@@ -228,6 +233,7 @@ class LedgerEntry {
   final String note;
   final String? candidateKey;
   final String? id;
+  final int? timeEpochMillis;
 }
 
 Color _colorForCategory(String category) => switch (category) {
@@ -274,6 +280,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   double? _updateProgress;
   bool _downloadingUpdate = false;
   Map<String, dynamic>? _availableUpdate;
+  late DateTime _selectedAnalysisMonth = _monthStart(DateTime.now());
   late final Timer _candidateSyncTimer;
   final List<LedgerEntry> _entries = [];
   List<String> _categories = _defaultCategories;
@@ -633,15 +640,28 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   LedgerEntry? _entryFromSavedMap(Map<String, dynamic> saved) {
     final amount = saved['amount'];
     if (amount is! num) return null;
+    final source = saved['source'] == 'automatic'
+        ? EntrySource.automatic
+        : EntrySource.manual;
+    final time = saved['time'] as String? ?? '刚刚';
+    final id = saved['id'] as String?;
+    var timestamp = (saved['timeEpochMillis'] as num?)?.toInt();
+    if (timestamp == null &&
+        source == EntrySource.manual &&
+        time == '刚刚' &&
+        id != null &&
+        id.length == 16) {
+      // Legacy manual entries used their creation time in microseconds as the ID.
+      final createdAt = int.tryParse(id);
+      if (createdAt != null && createdAt > 0) timestamp = createdAt ~/ 1000;
+    }
     return LedgerEntry(
       merchant: saved['merchant'] as String? ?? '未命名记录',
       amount: amount.toDouble(),
       category: saved['category'] as String? ?? '其他',
-      time: saved['time'] as String? ?? '刚刚',
+      time: time,
       channel: saved['channel'] as String? ?? '手动添加',
-      source: saved['source'] == 'automatic'
-          ? EntrySource.automatic
-          : EntrySource.manual,
+      source: source,
       pending: saved['pending'] == true,
       type: switch (saved['type']) {
         'income' => EntryType.income,
@@ -650,7 +670,8 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       },
       note: saved['note'] as String? ?? '',
       candidateKey: saved['candidateKey'] as String?,
-      id: saved['id'] as String?,
+      id: id,
+      timeEpochMillis: timestamp,
     );
   }
 
@@ -689,6 +710,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     'type': entry.type.name,
     'note': entry.note,
     'candidateKey': entry.candidateKey,
+    'timeEpochMillis': entry.timeEpochMillis,
   };
 
   LedgerEntry? _entryFromCandidate(
@@ -720,12 +742,13 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       channel,
     );
     final category = _categoryFromCandidate(sourceText, merchant);
-    final postedAt = candidate['postedAt'];
-    final time = postedAt is num
-        ? _formatCandidateTime(
-            DateTime.fromMillisecondsSinceEpoch(postedAt.toInt()),
-          )
-        : '刚刚';
+    final candidateTimestamp = candidate['postedAt'];
+    final postedAt = candidateTimestamp is num && candidateTimestamp > 0
+        ? candidateTimestamp.toInt()
+        : null;
+    final time = postedAt == null
+        ? '刚刚'
+        : _formatEntryTime(DateTime.fromMillisecondsSinceEpoch(postedAt));
     final direction = candidate['direction'] as String? ?? 'UNKNOWN';
 
     return LedgerEntry(
@@ -743,6 +766,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       },
       note: sourceText,
       candidateKey: dedupeKey,
+      timeEpochMillis: postedAt,
     );
   }
 
@@ -812,14 +836,13 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     return '其他';
   }
 
-  String _formatCandidateTime(DateTime time) {
+  String _formatEntryTime(DateTime time) {
     final now = DateTime.now();
-    final isToday =
-        time.year == now.year && time.month == now.month && time.day == now.day;
     final hour = time.hour.toString().padLeft(2, '0');
     final minute = time.minute.toString().padLeft(2, '0');
-    if (isToday) return '今天 $hour:$minute';
-    return '${time.month}月${time.day}日 $hour:$minute';
+    if (DateUtils.isSameDay(time, now)) return '今天 $hour:$minute';
+    final year = time.year == now.year ? '' : '${time.year}年';
+    return '$year${time.month}月${time.day}日 $hour:$minute';
   }
 
   Future<bool> _updateCandidateStatus(LedgerEntry entry, String status) async {
@@ -924,7 +947,11 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       _entries.where((entry) => entry.pending).toList();
 
   double get _monthlyExpense => _entries
-      .where((entry) => !entry.pending && _isCurrentMonth(entry.time))
+      .where(
+        (entry) =>
+            !entry.pending &&
+            _entryBelongsToMonth(entry, _monthStart(DateTime.now())),
+      )
       .fold(0.0, (total, entry) {
         return switch (entry.type) {
           EntryType.expense => total + entry.amount,
@@ -938,19 +965,193 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
         (entry) =>
             !entry.pending &&
             entry.type == EntryType.income &&
-            _isCurrentMonth(entry.time),
+            _entryBelongsToMonth(entry, _monthStart(DateTime.now())),
       )
       .fold(0, (total, entry) => total + entry.amount);
 
   double get _monthlyBalance => _monthlyIncome - _monthlyExpense;
 
-  bool _isCurrentMonth(String label) {
-    if (label == '刚刚' || label.startsWith('今天') || label.startsWith('昨天')) {
-      return true;
+  DateTime _weekStart(DateTime date) =>
+      DateTime(date.year, date.month, date.day - date.weekday + 1);
+
+  double _expenseForDay(DateTime day) => _entries
+      .where(
+        (entry) =>
+            !entry.pending && DateUtils.isSameDay(_entryDate(entry), day),
+      )
+      .fold(0.0, (total, entry) {
+        return switch (entry.type) {
+          EntryType.expense => total + entry.amount,
+          EntryType.refund => total - entry.amount,
+          EntryType.income => total,
+        };
+      });
+
+  double _expenseForMonth(DateTime month) => _entries
+      .where((entry) => !entry.pending && _entryBelongsToMonth(entry, month))
+      .fold(0.0, (total, entry) {
+        return switch (entry.type) {
+          EntryType.expense => total + entry.amount,
+          EntryType.refund => total - entry.amount,
+          EntryType.income => total,
+        };
+      });
+
+  DateTime _monthStart(DateTime date) => DateTime(date.year, date.month);
+
+  bool _entryBelongsToMonth(LedgerEntry entry, DateTime month) {
+    final entryDate = _entryDate(entry);
+    return entryDate.year == month.year && entryDate.month == month.month;
+  }
+
+  DateTime _entryDate(LedgerEntry entry) {
+    final timestamp = entry.timeEpochMillis;
+    if (timestamp != null) {
+      return DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal();
     }
-    final dateMatch = RegExp(r'^(\d{1,2})月').firstMatch(label);
-    if (dateMatch == null) return false;
-    return int.tryParse(dateMatch.group(1) ?? '') == DateTime.now().month;
+
+    final label = entry.time;
+    final now = DateTime.now();
+    var date = now;
+    if (label.startsWith('昨天')) {
+      date = DateTime(now.year, now.month, now.day - 1);
+    } else if (RegExp(r'^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日').firstMatch(label)
+        case final match?) {
+      final month = int.parse(match.group(2)!);
+      final day = int.parse(match.group(3)!);
+      final year =
+          int.tryParse(match.group(1) ?? '') ??
+          (month > now.month ? now.year - 1 : now.year);
+      final latestValidDay = DateTime(year, month + 1, 0).day;
+      date = DateTime(year, month, day.clamp(1, latestValidDay));
+    }
+    final clock = RegExp(r'\b([01]?\d|2[0-3]):([0-5]\d)$').firstMatch(label);
+    if (clock == null) return date;
+    return DateTime(
+      date.year,
+      date.month,
+      date.day,
+      int.parse(clock.group(1)!),
+      int.parse(clock.group(2)!),
+    );
+  }
+
+  Future<void> _selectAnalysisMonth() async {
+    final currentMonth = _monthStart(DateTime.now());
+    final initialMonth = _selectedAnalysisMonth;
+    // Keep last year available even when it has no entries.
+    var earliestYear = currentMonth.year - 1;
+    for (final entry in _entries) {
+      if (entry.pending) continue;
+      final year = _entryDate(entry).year;
+      if (year < earliestYear) earliestYear = year;
+    }
+    var selectedYear = initialMonth.year;
+    final initialYearChip = GlobalKey();
+    final month = await showModalBottomSheet<DateTime>(
+      context: context,
+      backgroundColor: _surface,
+      showDragHandle: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final chipContext = initialYearChip.currentContext;
+          if (chipContext != null) Scrollable.ensureVisible(chipContext);
+        });
+        return StatefulBuilder(
+          builder: (context, setPickerState) => SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    '选择年月',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    key: const ValueKey('analysis-year-strip'),
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      spacing: 8,
+                      children: [
+                        for (
+                          var year = currentMonth.year;
+                          year >= earliestYear;
+                          year--
+                        )
+                          ChoiceChip(
+                            key: year == initialMonth.year
+                                ? initialYearChip
+                                : null,
+                            label: Text('$year年'),
+                            selected: year == selectedYear,
+                            showCheckmark: false,
+                            onSelected: (_) =>
+                                setPickerState(() => selectedYear = year),
+                            selectedColor: _brandSoft,
+                            backgroundColor: _surfaceElevated,
+                            side: BorderSide(
+                              color: year == selectedYear ? _brand : _divider,
+                            ),
+                            labelStyle: TextStyle(
+                              color: year == selectedYear ? _brand : _ink,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  GridView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      mainAxisExtent:
+                          36 + MediaQuery.textScalerOf(context).scale(14),
+                    ),
+                    itemCount: 12,
+                    itemBuilder: (context, index) {
+                      final monthNumber = index + 1;
+                      final candidate = DateTime(selectedYear, monthNumber);
+                      final selected = candidate == initialMonth;
+                      final isFutureMonth = candidate.isAfter(currentMonth);
+                      return OutlinedButton(
+                        onPressed: isFutureMonth
+                            ? null
+                            : () => Navigator.of(context).pop(candidate),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: selected ? _brand : _ink,
+                          backgroundColor: selected
+                              ? _brandSoft
+                              : _surfaceElevated,
+                          disabledForegroundColor: _inkMuted,
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          side: BorderSide(color: selected ? _brand : _divider),
+                        ),
+                        child: Text('$monthNumber月'),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (month == null || !mounted) return;
+    setState(() => _selectedAnalysisMonth = month);
   }
 
   Future<void> _confirmEntry(LedgerEntry entry) async {
@@ -968,6 +1169,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       note: entry.note,
       candidateKey: entry.candidateKey,
       id: entry.id ?? entry.candidateKey,
+      timeEpochMillis: entry.timeEpochMillis,
     );
     final updated = entry.candidateKey == null
         ? true
@@ -1026,11 +1228,14 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     final result = await showModalBottomSheet<_NewEntry>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: _surfaceElevated,
       showDragHandle: true,
       builder: (context) => _ManualEntrySheet(categories: _categories),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
+    final now = DateTime.now();
+    final transactionTime = result.transactionTime ?? now;
     setState(() {
       _entries.insert(
         0,
@@ -1038,16 +1243,21 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
           merchant: result.merchant,
           amount: result.amount,
           category: result.category,
-          time: '刚刚',
+          time: _formatEntryTime(transactionTime),
           channel: '手动添加',
           source: EntrySource.manual,
           type: result.type,
           note: result.note,
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          id: now.microsecondsSinceEpoch.toString(),
+          timeEpochMillis: transactionTime.millisecondsSinceEpoch,
         ),
       );
     });
-    _showSnack('已添加到本月账本');
+    _showSnack(
+      _monthStart(transactionTime) == _monthStart(now)
+          ? '已添加到本月账本'
+          : '已添加到${transactionTime.year}年${transactionTime.month}月账本',
+    );
     unawaited(_persistLedgerEntries());
   }
 
@@ -1056,20 +1266,27 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     final result = await showModalBottomSheet<_NewEntry>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: _surfaceElevated,
       showDragHandle: true,
-      builder: (context) =>
-          _ManualEntrySheet(categories: _categories, initialEntry: entry),
+      builder: (context) => _ManualEntrySheet(
+        categories: _categories,
+        initialEntry: entry,
+        initialTime: _entryDate(entry),
+      ),
     );
     if (result == null || !mounted) return;
     final index = _entries.indexOf(entry);
     if (index < 0) return;
+    final transactionTime = result.transactionTime;
     setState(() {
       _entries[index] = LedgerEntry(
         merchant: result.merchant,
         amount: result.amount,
         category: result.category,
-        time: entry.time,
+        time: transactionTime == null
+            ? entry.time
+            : _formatEntryTime(transactionTime),
         channel: entry.channel,
         source: entry.source,
         pending: entry.pending,
@@ -1077,6 +1294,8 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
         note: result.note,
         candidateKey: entry.candidateKey,
         id: entry.id,
+        timeEpochMillis:
+            transactionTime?.millisecondsSinceEpoch ?? entry.timeEpochMillis,
       );
     });
     _showSnack('记录已更新');
@@ -1189,9 +1408,10 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
           SliverToBoxAdapter(child: _summaryCard()),
           if (_pendingEntries.isNotEmpty)
             SliverToBoxAdapter(child: _pendingCard(_pendingEntries.first)),
+          SliverToBoxAdapter(child: _weeklyExpenseCard()),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 10),
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
               child: Row(
                 children: [
                   const Expanded(
@@ -1246,6 +1466,172 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _weeklyExpenseCard() {
+    final now = DateTime.now();
+    final weekStart = _weekStart(now);
+    final dailyExpenses = List.generate(
+      7,
+      (index) => _expenseForDay(weekStart.add(Duration(days: index))),
+    );
+    final weeklyExpense = dailyExpenses.fold(
+      0.0,
+      (total, amount) => total + amount,
+    );
+    final chartMaximum = dailyExpenses.fold<double>(
+      0,
+      (maximum, amount) => amount > maximum ? amount : maximum,
+    );
+    final weekEnd = weekStart.add(const Duration(days: 6));
+    final dateRange =
+        '${weekStart.month}月${weekStart.day}日 — '
+        '${weekEnd.month}月${weekEnd.day}日';
+    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: _surfaceElevated,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: _divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const Expanded(
+                child: Text(
+                  '本周花销',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text(
+                '¥${weeklyExpense.toStringAsFixed(2)}',
+                style: const TextStyle(
+                  color: _ink,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Text(
+              dateRange,
+              style: const TextStyle(color: _inkMuted, fontSize: 12),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+            decoration: BoxDecoration(
+              color: _surface,
+              borderRadius: BorderRadius.circular(19),
+            ),
+            child: SizedBox(
+              height: 139,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var index = 0; index < weekdays.length; index++)
+                    Expanded(
+                      child: _weeklyDayColumn(
+                        weekday: weekdays[index],
+                        amount: dailyExpenses[index],
+                        maximum: chartMaximum,
+                        date: weekStart.add(Duration(days: index)),
+                        isToday: DateUtils.isSameDay(
+                          weekStart.add(Duration(days: index)),
+                          now,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _weeklyDayColumn({
+    required String weekday,
+    required double amount,
+    required double maximum,
+    required DateTime date,
+    required bool isToday,
+  }) {
+    final hasExpense = amount.abs() >= 0.005;
+    final barHeight = !hasExpense
+        ? 8.0
+        : 20 + 62 * (amount.abs() / (maximum > 0 ? maximum : 1));
+    final amountLabel = !hasExpense
+        ? '—'
+        : amount.abs() >= 10000
+        ? '${(amount / 10000).toStringAsFixed(1)}万'
+        : amount.abs() >= 1000
+        ? '${(amount / 1000).toStringAsFixed(1)}k'
+        : amount == amount.roundToDouble()
+        ? amount.toStringAsFixed(0)
+        : amount.toStringAsFixed(1);
+
+    return Semantics(
+      label: '${date.month}月${date.day}日周$weekday',
+      value: hasExpense ? '净支出 ${amount.toStringAsFixed(2)} 元' : '无支出',
+      child: Tooltip(
+        message: hasExpense ? '¥${amount.toStringAsFixed(2)}' : '无支出',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1),
+          child: Column(
+            children: [
+              SizedBox(
+                height: 18,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    amountLabel,
+                    style: TextStyle(
+                      color: hasExpense ? _brand : _inkMuted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                width: 22,
+                height: barHeight,
+                decoration: BoxDecoration(
+                  color: isToday ? _brand : _brand.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              const Spacer(),
+              SizedBox(
+                height: 18,
+                child: Text(
+                  weekday,
+                  style: TextStyle(
+                    color: isToday ? _brand : _inkMuted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1477,6 +1863,10 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
   Widget _entryTile(LedgerEntry entry) {
     final isIncome = entry.type == EntryType.income;
     final isRefund = entry.type == EntryType.refund;
+    final source = entry.source == EntrySource.automatic ? '自动识别' : '手动添加';
+    final time = entry.timeEpochMillis != null
+        ? _formatEntryTime(_entryDate(entry))
+        : entry.time;
     return Container(
       margin: const EdgeInsets.only(bottom: 9),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -1501,27 +1891,9 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Text(
-                      entry.time,
-                      style: const TextStyle(color: _inkMuted, fontSize: 12),
-                    ),
-                    const SizedBox(width: 7),
-                    Container(
-                      width: 3,
-                      height: 3,
-                      decoration: const BoxDecoration(
-                        color: _divider,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Text(
-                      entry.source == EntrySource.automatic ? '自动识别' : '手动添加',
-                      style: const TextStyle(color: _inkMuted, fontSize: 12),
-                    ),
-                  ],
+                Text(
+                  '$time · $source',
+                  style: const TextStyle(color: _inkMuted, fontSize: 12),
                 ),
               ],
             ),
@@ -1587,7 +1959,10 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     final expenseByCategory = <String, double>{};
     final amountByChannel = <String, double>{};
     for (final entry in _entries.where(
-      (entry) => !entry.pending && entry.type == EntryType.expense,
+      (entry) =>
+          !entry.pending &&
+          entry.type == EntryType.expense &&
+          _entryBelongsToMonth(entry, _selectedAnalysisMonth),
     )) {
       expenseByCategory.update(
         entry.category,
@@ -1609,7 +1984,19 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
       0,
       (sum, value) => sum + value,
     );
-    final dailyAverage = _monthlyExpense / DateTime.now().day;
+    final selectedMonthExpense = _expenseForMonth(_selectedAnalysisMonth);
+    final now = DateTime.now();
+    final selectedMonthDays = DateTime(
+      _selectedAnalysisMonth.year,
+      _selectedAnalysisMonth.month + 1,
+      0,
+    ).day;
+    final elapsedDays =
+        _selectedAnalysisMonth.year == now.year &&
+            _selectedAnalysisMonth.month == now.month
+        ? now.day
+        : selectedMonthDays;
+    final dailyAverage = selectedMonthExpense / elapsedDays;
 
     return SafeArea(
       child: ListView(
@@ -1633,7 +2020,7 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
                 Expanded(
                   child: _analysisMetric(
                     '总支出',
-                    '¥${_monthlyExpense.toStringAsFixed(2)}',
+                    '¥${selectedMonthExpense.toStringAsFixed(2)}',
                     _expense,
                   ),
                 ),
@@ -1716,25 +2103,42 @@ class _LedgerShellState extends State<LedgerShell> with WidgetsBindingObserver {
     );
   }
 
-  Widget _monthSelector() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-    decoration: BoxDecoration(
-      color: _surfaceElevated,
-      borderRadius: BorderRadius.circular(12),
-      border: Border.all(color: _divider),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          '${DateTime.now().month}月',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+  Widget _monthSelector() {
+    final label =
+        '${_selectedAnalysisMonth.year}年${_selectedAnalysisMonth.month}月';
+    return Tooltip(
+      message: '选择分析月份',
+      child: Material(
+        color: _surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: _selectAnalysisMonth,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: _divider),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              ],
+            ),
+          ),
         ),
-        SizedBox(width: 4),
-        Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _analysisMetric(String label, String value, Color color) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 5),
@@ -2719,6 +3123,7 @@ class _NewEntry {
     required this.category,
     required this.type,
     required this.note,
+    required this.transactionTime,
   });
 
   final String merchant;
@@ -2726,13 +3131,19 @@ class _NewEntry {
   final String category;
   final EntryType type;
   final String note;
+  final DateTime? transactionTime;
 }
 
 class _ManualEntrySheet extends StatefulWidget {
-  const _ManualEntrySheet({required this.categories, this.initialEntry});
+  const _ManualEntrySheet({
+    required this.categories,
+    this.initialEntry,
+    this.initialTime,
+  });
 
   final List<String> categories;
   final LedgerEntry? initialEntry;
+  final DateTime? initialTime;
 
   @override
   State<_ManualEntrySheet> createState() => _ManualEntrySheetState();
@@ -2749,12 +3160,15 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
   ];
   late String _category = widget.initialEntry?.category ?? _categories.first;
   late EntryType _type = widget.initialEntry?.type ?? EntryType.expense;
-  String? _error;
+  late DateTime _transactionTime;
+  String? _amountError;
+  String? _merchantError;
 
   @override
   void initState() {
     super.initState();
     final entry = widget.initialEntry;
+    _transactionTime = widget.initialTime ?? DateTime.now();
     _amountController = TextEditingController(
       text: entry?.amount.toStringAsFixed(2) ?? '',
     );
@@ -2770,15 +3184,65 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
     super.dispose();
   }
 
+  Future<void> _pickTransactionDate() async {
+    FocusScope.of(context).unfocus();
+    final today = DateUtils.dateOnly(DateTime.now());
+    final initialDate = DateUtils.dateOnly(_transactionTime);
+    final earliestDate = DateTime(1900);
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initialDate.isAfter(today) ? today : initialDate,
+      firstDate: initialDate.isBefore(earliestDate)
+          ? initialDate
+          : earliestDate,
+      lastDate: today,
+      helpText: '选择交易日期',
+    );
+    if (date == null ||
+        !mounted ||
+        DateUtils.isSameDay(date, _transactionTime)) {
+      return;
+    }
+    _setTransactionTime(date, TimeOfDay.fromDateTime(_transactionTime));
+  }
+
+  Future<void> _pickTransactionTime() async {
+    FocusScope.of(context).unfocus();
+    final initialTime = TimeOfDay.fromDateTime(_transactionTime);
+    final time = await showTimePicker(
+      context: context,
+      initialTime: initialTime,
+      helpText: '选择交易时间',
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+    if (time == null || !mounted || time == initialTime) return;
+    _setTransactionTime(_transactionTime, time);
+  }
+
+  void _setTransactionTime(DateTime date, TimeOfDay time) {
+    setState(() {
+      _transactionTime = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        time.hour,
+        time.minute,
+      );
+    });
+  }
+
   void _save() {
     final amount = double.tryParse(_amountController.text.trim());
     final merchant = _merchantController.text.trim();
     if (amount == null || amount <= 0) {
-      setState(() => _error = '请输入有效金额');
+      setState(() => _amountError = '请输入有效金额');
       return;
     }
     if (merchant.isEmpty) {
-      setState(() => _error = '请填写商户或备注');
+      setState(() => _merchantError = '请填写商户或用途');
       return;
     }
     Navigator.of(context).pop(
@@ -2788,6 +3252,9 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
         category: _category,
         type: _type,
         note: _noteController.text.trim(),
+        transactionTime: _transactionTime == widget.initialTime
+            ? null
+            : _transactionTime,
       ),
     );
   }
@@ -2795,6 +3262,7 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final localizations = MaterialLocalizations.of(context);
     return Padding(
       padding: EdgeInsets.fromLTRB(20, 4, 20, bottomInset + 20),
       child: SingleChildScrollView(
@@ -2804,11 +3272,6 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
             Text(
               widget.initialEntry == null ? '记一笔' : '编辑记录',
               style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              widget.initialEntry == null ? '记录当下，账目更清楚' : '调整金额、商户、分类或备注',
-              style: TextStyle(color: _inkMuted, fontSize: 13),
             ),
             const SizedBox(height: 18),
             SegmentedButton<EntryType>(
@@ -2836,30 +3299,72 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
             const SizedBox(height: 14),
             TextField(
               controller: _amountController,
-              autofocus: true,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(
+              onChanged: (_) {
+                if (_amountError != null) setState(() => _amountError = null);
+              },
+              decoration: InputDecoration(
                 labelText: '金额',
                 prefixText: '¥  ',
-                prefixStyle: TextStyle(
+                prefixStyle: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
                 ),
                 hintText: '0.00',
+                errorText: _amountError,
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _merchantController,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: '商户 / 用途',
+              decoration: InputDecoration(
+                labelText: '商户 / 用途（必填）',
                 hintText: '例如：午餐、房租',
+                errorText: _merchantError,
               ),
+              onChanged: (_) {
+                if (_merchantError != null) {
+                  setState(() => _merchantError = null);
+                }
+              },
             ),
             const SizedBox(height: 14),
+            const Text(
+              '交易时间',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                Tooltip(
+                  message: '选择日期',
+                  child: OutlinedButton.icon(
+                    onPressed: _pickTransactionDate,
+                    icon: const Icon(Icons.calendar_today_outlined, size: 16),
+                    label: Text(
+                      localizations.formatCompactDate(_transactionTime),
+                    ),
+                  ),
+                ),
+                Tooltip(
+                  message: '选择时间',
+                  child: OutlinedButton.icon(
+                    onPressed: _pickTransactionTime,
+                    icon: const Icon(Icons.schedule_rounded, size: 16),
+                    label: Text(
+                      localizations.formatTimeOfDay(
+                        TimeOfDay.fromDateTime(_transactionTime),
+                        alwaysUse24HourFormat: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             const Text(
               '选择分类',
               style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
@@ -2887,14 +3392,6 @@ class _ManualEntrySheetState extends State<_ManualEntrySheet> {
                 hintText: '添加一点说明',
               ),
             ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(color: _expense, fontSize: 12),
-                ),
-              ),
             const SizedBox(height: 18),
             SizedBox(
               width: double.infinity,
