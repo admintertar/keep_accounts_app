@@ -26,4 +26,4 @@ flutter build apk --debug
 
 模拟器首次创建会在 AVD 目录分配约 6 GB 用户数据盘。Android SDK 和 system image 均在外置盘。`/Users/ping/develop` 是指向 `/Volumes/DATA/develop` 的符号链接。
 
-通知读取可在应用内进入“设置 → 支付通知读取”后打开 Android 的通知访问设置并授权。模拟器上已确认通知监听组件获授权并绑定。系统 `cmd notification post` 的来源包名是 `com.android.shell`，会被支付来源过滤器拒绝。仅用于测试的临时 `com.tencent.mm` stub 已验证捕获、金额提取、待确认展示和确认持久化，测试后已卸载。真实支付 App 端到端测试仍需安卓真机。
+通知读取可在应用内进入“设置 → 支付通知读取”后打开 Android 的通知访问设置并授权。模拟器上已确认通知监听组件获授权并绑定。系统 `cmd notification post` 的来源包名是 `com.android.shell`，会被支付来源过滤器拒绝。可为微信、支付宝、美团外卖和淘宝构建同包名的临时测试桩，发布模拟通知后由真实监听服务接收，再从 `run-as com.waitylyou.keep_accounts_app cat shared_prefs/payment_notifications.xml` 检查候选的 `sourcePackage`、`amountCents`、`direction` 和 `status`。测试完卸载测试桩。此方法验证系统监听与当前解析规则，不替代真实应用通知模板的真机验证。

@@ -196,12 +196,12 @@ object PaymentNotificationParser {
     private fun detectDirection(text: String): PaymentDirection {
         return when {
             text.contains("退款") || text.contains("退回") -> PaymentDirection.REFUND
-            text.contains("收款") || text.contains("到账") || text.contains("入账") ->
-                PaymentDirection.INCOME
             receivedRedPacketPhrases.any(text::contains) -> PaymentDirection.INCOME
             text.contains("支付") || text.contains("付款") || text.contains("扣款") ||
                 text.contains("消费") || text.contains("转账") || text.contains("红包") ->
                 PaymentDirection.EXPENSE
+            text.contains("收款") || text.contains("到账") || text.contains("入账") ->
+                PaymentDirection.INCOME
             else -> PaymentDirection.UNKNOWN
         }
     }
